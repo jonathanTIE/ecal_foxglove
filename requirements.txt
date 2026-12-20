@@ -1,0 +1,6 @@
+# eCAL 6 Python bindings (nanobind API: ecal.nanobind_core, ecal.msg.*)
+eclipse-ecal>=6.1.1
+# Needed to decode Protobuf payloads dynamically from the eCAL type descriptor
+protobuf>=5.0
+# Foxglove SDK: live WebSocket server (and MCAP writer for later)
+foxglove-sdk>=0.34
