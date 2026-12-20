@@ -57,14 +57,12 @@ class PlayerGatedSink:
         inner: MessageSink,
         stale_after_s: float,
         pause_when_not_playing: bool = True,
-        forward_state_while_paused: bool = False,
         zero_based_time: bool = True,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner = inner
         self._stale_after_s = stale_after_s
         self._pause_when_not_playing = pause_when_not_playing
-        self._forward_state_while_paused = forward_state_while_paused
         self._zero_based_time = zero_based_time
         self._clock = clock
         self._state_cls: Any = None
@@ -83,12 +81,7 @@ class PlayerGatedSink:
         if info.name == PLAYER_STATE_TOPIC:
             was_paused = self.is_paused()
             self._update_state(payload)
-            if (
-                self._pause_when_not_playing
-                and was_paused
-                and self.is_paused()
-                and not self._forward_state_while_paused
-            ):
+            if self._pause_when_not_playing and was_paused and self.is_paused():
                 return  # repeat of "not playing": nothing new for Foxglove
         elif self._pause_when_not_playing and self.is_paused():
             return

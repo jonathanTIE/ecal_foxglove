@@ -24,7 +24,6 @@ FOXGLOVE_PORT = 8765  # Foxglove WebSocket server port
 PAUSE_WITH_ECAL_PLAYER = True  # publish nothing while the eCAL player is not playing
 PLAYER_STATE_TIMEOUT_S = 3.0  # player state older than this = player gone, publish again
 ZERO_BASED_PLAYER_TIME = True  # while a measurement is loaded, Foxglove time starts at 0 s
-FORWARD_PLAYER_STATE_WHILE_PAUSED = False  # True = keep sending the player state (2 Hz) when paused
 VERBOSE = False  # True = debug logs (e.g. skipped topics)
 # ----------------------------------------------------------------------------
 
@@ -49,7 +48,6 @@ if __name__ == "__main__":
             publisher,
             stale_after_s=PLAYER_STATE_TIMEOUT_S,
             pause_when_not_playing=PAUSE_WITH_ECAL_PLAYER,
-            forward_state_while_paused=FORWARD_PLAYER_STATE_WHILE_PAUSED,
             zero_based_time=ZERO_BASED_PLAYER_TIME,
         )
     discovery = start_discover(max_chars=MAX_PRINT_CHARS, interval=DISCOVERY_INTERVAL_S, sink=sink)
