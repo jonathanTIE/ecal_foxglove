@@ -8,7 +8,7 @@ Each eCAL topic becomes one Foxglove channel with the same name:
     ``{"data": "<text>"}`` with a matching JSON schema.
 
 The server also advertises the Foxglove "time" capability and broadcasts the
-newest message time (at most ~20 Hz). Foxglove then uses that as its live clock,
+newest message time (at most ~20 Hz; jumps back are passed on). Foxglove then uses that as its live clock,
 so the timeline freezes when no data flows (player paused or closed) instead of
 following the computer's clock.
 
@@ -28,6 +28,8 @@ from ecal_discovery import TopicInfo
 log = logging.getLogger("ecal_foxglove.publisher")
 
 _TIME_BROADCAST_MIN_PERIOD_S = 0.05
+# A step back larger than this is a seek or a loop restart, not thread jitter.
+_TIME_JUMP_BACK_NS = 1_000_000_000
 
 _STRING_SCHEMA = {
     "type": "object",
@@ -44,7 +46,7 @@ class FoxglovePublisher:
             name=name, host=host, port=port, capabilities=[foxglove.Capability.Time]
         )
         self._channels: dict[str, foxglove.Channel] = {}
-        self._last_time_ns = 0
+        self._last_time_ns = -1
         self._last_time_sent_at = 0.0
         log.info("Foxglove server listening on ws://%s:%d", host, self._server.port)
 
@@ -82,10 +84,17 @@ class FoxglovePublisher:
             channel.log({"data": text}, log_time=log_time)
 
     def _broadcast_time(self, time_ns: int) -> None:
-        """Tell Foxglove the current data time; never goes backwards, rate-limited."""
+        """Tell Foxglove the current data time, rate-limited.
+
+        Small backward steps (jitter between eCAL threads) are ignored; a big one
+        (seek, measurement loop) is passed on so the timeline follows it.
+        """
         now = time.monotonic()
         too_soon = now - self._last_time_sent_at < _TIME_BROADCAST_MIN_PERIOD_S
-        if time_ns <= self._last_time_ns or too_soon:
+        if too_soon:
+            return
+        went_back = self._last_time_ns - time_ns
+        if 0 <= went_back < _TIME_JUMP_BACK_NS:
             return
         self._last_time_ns = time_ns
         self._last_time_sent_at = now

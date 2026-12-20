@@ -1,20 +1,26 @@
-"""Stop forwarding data to Foxglove while the eCAL player is not playing.
+"""Follow the eCAL player: pause with it, and make Foxglove time start at 0.
 
-The eCAL player publishes its state on the topic ``__ecalplay_state__``
-(``eCAL.pb.play.State``); its ``playing`` field is False when the player is
-empty, stopped or paused. PlayerGatedSink wraps another MessageSink and drops
-every message while that field is False, so Foxglove sees no new data and stays
-"paused". The first "not playing" state is still forwarded so Foxglove can show
-the transition; the repeats are dropped, because their fresh timestamps could
-keep Foxglove's live clock (and plots) advancing.
+The eCAL player publishes its state on ``__ecalplay_state__``
+(``eCAL.pb.play.State``). PlayerGatedSink wraps another MessageSink and uses it to:
 
-Fail-open: if no state has been seen, or none for ``stale_after_s`` seconds
-(player closed), everything is forwarded, so live eCAL publishers keep working.
+* **Pause**: while ``playing`` is False (player empty, stopped or paused) every
+  message is dropped, so Foxglove sees no new data. The first "not playing"
+  state is still forwarded so Foxglove can show the transition; the repeats are
+  dropped because their fresh timestamps could keep Foxglove's live clock moving.
+* **Zero-based time**: while a measurement is loaded, timestamps are rewritten
+  so the first frame of the measurement is at 0 s. Messages that already carry
+  measurement timestamps are shifted by ``first_timestamp_nsecs``; messages
+  stamped with wall-clock time are placed using the player's reported position
+  (``current_measurement_timestamp_nsecs``, advanced by elapsed time x speed).
+
+Fail-open: with no state yet, or none for ``stale_after_s`` seconds (player
+closed), messages are forwarded unchanged, so live eCAL publishers keep working.
 """
 
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from ecal.msg.proto import helper as pb_helper
@@ -25,50 +31,94 @@ log = logging.getLogger("ecal_foxglove.player_gate")
 
 PLAYER_STATE_TOPIC = "__ecalplay_state__"
 
+# A timestamp this close to the measurement's [first, last] range is treated as
+# measurement time rather than wall-clock time.
+_MEASUREMENT_TIME_TOLERANCE_NS = 5_000_000_000
+
+
+@dataclass(frozen=True)
+class PlayerState:
+    """Snapshot of the fields we use from eCAL.pb.play.State."""
+
+    playing: bool
+    measurement_loaded: bool
+    first_ns: int
+    last_ns: int
+    position_ns: int  # current_measurement_timestamp_nsecs
+    speed: float
+    received_at: float  # sink clock at reception
+
 
 class PlayerGatedSink:
-    """MessageSink decorator that pauses forwarding while the eCAL player is not playing."""
+    """MessageSink decorator: pauses with the eCAL player and rebases time to 0."""
 
     def __init__(
         self,
         inner: MessageSink,
         stale_after_s: float,
+        pause_when_not_playing: bool = True,
         forward_state_while_paused: bool = False,
+        zero_based_time: bool = True,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner = inner
         self._stale_after_s = stale_after_s
+        self._pause_when_not_playing = pause_when_not_playing
         self._forward_state_while_paused = forward_state_while_paused
+        self._zero_based_time = zero_based_time
         self._clock = clock
         self._state_cls: Any = None
-        # (playing, time received); replaced as one object so readers never see a torn update.
-        self._state: tuple[bool, float] | None = None
+        # Replaced as one object so readers never see a torn update.
+        self._state: PlayerState | None = None
 
     def add_topic(self, info: TopicInfo) -> None:
         if info.name == PLAYER_STATE_TOPIC and info.encoding == "proto" and self._state_cls is None:
             self._state_cls = pb_helper.get_type_from_descriptor(info.type_name, info.descriptor)
         self._inner.add_topic(info)
 
+    def remove_topic(self, info: TopicInfo) -> None:
+        self._inner.remove_topic(info)
+
     def publish(self, info: TopicInfo, payload: bytes, timestamp_us: int) -> None:
         if info.name == PLAYER_STATE_TOPIC:
             was_paused = self.is_paused()
             self._update_state(payload)
-            if was_paused and self.is_paused() and not self._forward_state_while_paused:
+            if (
+                self._pause_when_not_playing
+                and was_paused
+                and self.is_paused()
+                and not self._forward_state_while_paused
+            ):
                 return  # repeat of "not playing": nothing new for Foxglove
-        elif self.is_paused():
+        elif self._pause_when_not_playing and self.is_paused():
             return
+        state = self._fresh_state()
+        if self._zero_based_time and state is not None and state.measurement_loaded:
+            timestamp_us = self._to_measurement_time_us(state, timestamp_us)
         self._inner.publish(info, payload, timestamp_us)
-
-    def remove_topic(self, info: TopicInfo) -> None:
-        self._inner.remove_topic(info)
 
     def is_paused(self) -> bool:
         """True if a recent player state says it is not playing."""
+        state = self._fresh_state()
+        return state is not None and not state.playing
+
+    def _fresh_state(self) -> PlayerState | None:
         state = self._state
-        if state is None:
-            return False
-        playing, received_at = state
-        return not playing and self._clock() - received_at <= self._stale_after_s
+        if state is None or self._clock() - state.received_at > self._stale_after_s:
+            return None
+        return state
+
+    def _to_measurement_time_us(self, state: PlayerState, timestamp_us: int) -> int:
+        """Rebase a timestamp to microseconds since the start of the measurement."""
+        ts_ns = timestamp_us * 1000
+        tol = _MEASUREMENT_TIME_TOLERANCE_NS
+        if state.first_ns - tol <= ts_ns <= state.last_ns + tol:
+            rel_ns = ts_ns - state.first_ns  # already measurement time
+        else:
+            elapsed_s = self._clock() - state.received_at if state.playing else 0.0
+            rel_ns = state.position_ns - state.first_ns + int(elapsed_s * state.speed * 1e9)
+        rel_ns = min(max(rel_ns, 0), max(state.last_ns - state.first_ns, 0))
+        return rel_ns // 1000
 
     def _update_state(self, payload: bytes) -> None:
         if self._state_cls is None:
@@ -76,14 +126,25 @@ class PlayerGatedSink:
         try:
             msg = self._state_cls()
             msg.ParseFromString(payload)
-            playing = bool(msg.playing)
+            info = msg.measurement_info
+            new = PlayerState(
+                playing=bool(msg.playing),
+                measurement_loaded=bool(msg.measurement_loaded),
+                first_ns=int(info.first_timestamp_nsecs),
+                last_ns=int(info.last_timestamp_nsecs),
+                position_ns=int(msg.current_measurement_timestamp_nsecs),
+                speed=float(msg.actual_speed) or 1.0,
+                received_at=self._clock(),
+            )
         except Exception as exc:  # noqa: BLE001 - a bad state message must not kill the callback
             log.warning("cannot decode player state: %s", exc)
             return
         previous = self._state
-        self._state = (playing, self._clock())
-        if previous is None or previous[0] != playing:
-            log.info("eCAL player %s", "playing: forwarding" if playing else "not playing: paused")
+        self._state = new
+        if previous is None or previous.playing != new.playing:
+            log.info("eCAL player %s", "playing: forwarding" if new.playing else "not playing: paused")
+        if previous is None or previous.measurement_loaded != new.measurement_loaded:
+            log.info("measurement %s", "loaded: time starts at 0" if new.measurement_loaded else "unloaded")
 
     def close(self) -> None:
         """Nothing to release here; the wrapped sink is closed by its owner."""
