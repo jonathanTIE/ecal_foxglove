@@ -14,12 +14,8 @@ Build `ecal_foxglove`: a bridge that lets Foxglove visualize live eCAL data.
 
 - Subscribe to eCAL topics and republish them to Foxglove through the
   Foxglove WebSocket protocol (live view).
-- Optionally convert eCAL recordings (HDF5 / `.ecalmeas`) to MCAP for offline
-  playback in Foxglove.
 - Discover topics automatically and expose them as Foxglove channels, with
   their schema and encoding.
-
-TODO: refine the goal (live only? MCAP conversion? bidirectional publishing?).
 
 ## 3. Context and constraints
 

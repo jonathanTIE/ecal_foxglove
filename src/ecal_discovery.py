@@ -1,18 +1,18 @@
 """eCAL topic discovery: list and subscribe to every Protobuf or string topic.
 
 Typical use (eCAL must already be initialized by the caller):
-    discovery = start_discover(max_chars=200, interval=1.0, sink=my_sink)
+    discovery = start_discover(interval=1.0, sink=my_sink)
     ...
     close_discover(discovery)
 """
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import ecal.nanobind_core as ecal_core
-from ecal.msg.proto import helper as pb_helper
 
 log = logging.getLogger("ecal_foxglove.discovery")
 
@@ -52,45 +52,27 @@ class MessageSink(Protocol):
 
 
 class TopicSubscriber:
-    """Subscribes to one topic, forwards raw payloads to a sink and optionally prints them."""
+    """Subscribes to one topic and forwards raw payloads to a sink."""
 
-    def __init__(self, info: TopicInfo, max_chars: int, sink: MessageSink | None) -> None:
+    def __init__(self, info: TopicInfo, sink: MessageSink | None) -> None:
         self.info = info
-        self._max_chars = max_chars
         self._sink = sink
-        self._proto_cls: Any = None
-        if max_chars > 0 and info.encoding == "proto":
-            # Build the message class once from the descriptor published by eCAL.
-            self._proto_cls = pb_helper.get_type_from_descriptor(info.type_name, info.descriptor)
         # Empty DataTypeInformation = accept any publisher type on this topic.
         self._sub = ecal_core.Subscriber(info.name)
         self._sub.set_receive_callback(self._on_receive)
 
-    def _decode(self, payload: bytes) -> str:
-        if self.info.encoding == "string":
-            return payload.decode("utf-8", errors="replace")
-        msg = self._proto_cls()
-        msg.ParseFromString(payload)
-        return str(msg).replace("\n", " ")
-
     def _on_receive(self, _topic_id: Any, _dtype: Any, data: Any) -> None:
         # Runs on an eCAL thread: keep it short and never raise.
-        payload = bytes(data.buffer)
-        if self._sink is not None:
-            try:
-                self._sink.publish(self.info, payload, data.send_timestamp)
-            except Exception as exc:  # noqa: BLE001 - a failing sink must not kill the callback
-                log.warning("[%s] sink failed: %s", self.info.name, exc)
-        if self._max_chars <= 0:
-            return  # printing disabled: skip the (expensive) decode
-        try:
-            text = self._decode(payload)
-        except Exception as exc:  # noqa: BLE001 - a bad payload must not kill the callback
-            log.warning("[%s] decode failed: %s", self.info.name, exc)
+        if self._sink is None:
             return
-        if len(text) > self._max_chars:
-            text = text[: self._max_chars] + "..."
-        log.info("[%s] t=%d %s", self.info.name, data.send_timestamp, text)
+        # A publisher can send without a usable timestamp: fall back to the receive time.
+        timestamp_us = data.send_timestamp
+        if timestamp_us <= 0:
+            timestamp_us = time.time_ns() // 1000
+        try:
+            self._sink.publish(self.info, data.buffer, timestamp_us)
+        except Exception as exc:  # noqa: BLE001 - a failing sink must not kill the callback
+            log.warning("[%s] sink failed: %s", self.info.name, exc)
 
     def close(self) -> None:
         self._sub.remove_receive_callback()
@@ -121,12 +103,9 @@ class Discovery:
     subscribers: dict[str, TopicSubscriber]
 
 
-def start_discover(
-    max_chars: int, interval: float, sink: MessageSink | None = None
-) -> Discovery:
+def start_discover(interval: float, sink: MessageSink | None = None) -> Discovery:
     """Start polling eCAL for topics and subscribe to each supported one.
 
-    max_chars: truncate printed payloads to this length; 0 disables printing.
     interval: discovery poll period in seconds.
     sink: optional receiver of every new topic and raw message.
 
@@ -152,7 +131,7 @@ def start_discover(
                 try:
                     if sink is not None:
                         sink.add_topic(info)
-                    subscribers[name] = TopicSubscriber(info, max_chars, sink)
+                    subscribers[name] = TopicSubscriber(info, sink)
                 except Exception:  # noqa: BLE001 - keep discovering other topics
                     log.exception("cannot subscribe to %s", name)
             stop.wait(interval)

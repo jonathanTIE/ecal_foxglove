@@ -41,9 +41,15 @@ _STRING_SCHEMA = {
 class FoxglovePublisher:
     """Foxglove WebSocket server plus one channel per eCAL topic."""
 
-    def __init__(self, host: str, port: int, name: str = "ecal_foxglove") -> None:
+    def __init__(
+        self, host: str, port: int, message_backlog_size: int = 1024, name: str = "ecal_foxglove"
+    ) -> None:
         self._server = foxglove.start_server(
-            name=name, host=host, port=port, capabilities=[foxglove.Capability.Time]
+            name=name,
+            host=host,
+            port=port,
+            capabilities=[foxglove.Capability.Time],
+            message_backlog_size=message_backlog_size,
         )
         self._channels: dict[str, foxglove.Channel] = {}
         self._last_time_ns = -1

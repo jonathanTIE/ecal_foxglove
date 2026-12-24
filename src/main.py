@@ -18,9 +18,9 @@ from foxglove_publisher import FoxglovePublisher
 
 # --- Settings ---------------------------------------------------------------
 DISCOVERY_INTERVAL_S = 1.0  # discovery poll period (seconds)
-MAX_PRINT_CHARS = 200  # truncate printed payloads to this length (0 = no printing)
 FOXGLOVE_HOST = "0.0.0.0"  # Foxglove WebSocket server bind address
 FOXGLOVE_PORT = 8765  # Foxglove WebSocket server port
+MESSAGE_BACKLOG_SIZE = 1024  # messages buffered per client; the oldest is dropped when full
 PAUSE_WITH_ECAL_PLAYER = True  # publish nothing while the eCAL player is not playing
 PLAYER_STATE_TIMEOUT_S = 3.0  # player state older than this = player gone, publish again
 ZERO_BASED_PLAYER_TIME = True  # while a measurement is loaded, Foxglove time starts at 0 s
@@ -41,7 +41,9 @@ if __name__ == "__main__":
         signal.signal(sig, lambda *_: stop_main.set())
 
     ecal_core.initialize("ecal_foxglove")
-    publisher = FoxglovePublisher(host=FOXGLOVE_HOST, port=FOXGLOVE_PORT)
+    publisher = FoxglovePublisher(
+        host=FOXGLOVE_HOST, port=FOXGLOVE_PORT, message_backlog_size=MESSAGE_BACKLOG_SIZE
+    )
     sink: MessageSink = publisher
     if PAUSE_WITH_ECAL_PLAYER or ZERO_BASED_PLAYER_TIME:
         sink = PlayerGatedSink(
@@ -50,7 +52,7 @@ if __name__ == "__main__":
             pause_when_not_playing=PAUSE_WITH_ECAL_PLAYER,
             zero_based_time=ZERO_BASED_PLAYER_TIME,
         )
-    discovery = start_discover(max_chars=MAX_PRINT_CHARS, interval=DISCOVERY_INTERVAL_S, sink=sink)
+    discovery = start_discover(interval=DISCOVERY_INTERVAL_S, sink=sink)
     try:
         while not stop_main.is_set() and ecal_core.ok():
             stop_main.wait(0.2)

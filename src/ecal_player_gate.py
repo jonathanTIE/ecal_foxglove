@@ -101,15 +101,30 @@ class PlayerGatedSink:
             return None
         return state
 
-    def _to_measurement_time_us(self, state: PlayerState, timestamp_us: int) -> int:
-        """Rebase a timestamp to microseconds since the start of the measurement."""
-        ts_ns = timestamp_us * 1000
+    def _is_measurement_time(self, state: PlayerState, ts_ns: int) -> bool:
         tol = _MEASUREMENT_TIME_TOLERANCE_NS
-        if state.first_ns - tol <= ts_ns <= state.last_ns + tol:
-            rel_ns = ts_ns - state.first_ns  # already measurement time
+        return state.first_ns - tol <= ts_ns <= state.last_ns + tol
+
+    def _to_measurement_time_us(self, state: PlayerState, timestamp_us: int) -> int:
+        """Rebase a timestamp to microseconds since the start of the measurement.
+
+        Two kinds of timestamp can reach us:
+          * measurement time: when the data was originally recorded
+            It lies inside [first_ns, last_ns] of the measurement.
+          * wall-clock time: the real time of day when the player sent the message. 
+            It says nothing about where we are in the recording. eg : live topic, ecal player topic
+        """
+        ts_ns = timestamp_us * 1000
+        if self._is_measurement_time(state, ts_ns):
+            rel_ns = ts_ns - state.first_ns
         else:
+            # Wall-clock time: ignore the stamp and use the player's own position.
+            # The state arrives only ~2x per second, so while playing we advance the
+            # position by the time elapsed since it arrived, scaled by playback speed.
             elapsed_s = self._clock() - state.received_at if state.playing else 0.0
             rel_ns = state.position_ns - state.first_ns + int(elapsed_s * state.speed * 1e9)
+        # Keep the result inside the measurement: interpolation can overshoot the end,
+        # and a stamp within the tolerance before the start would be negative.
         rel_ns = min(max(rel_ns, 0), max(state.last_ns - state.first_ns, 0))
         return rel_ns // 1000
 
