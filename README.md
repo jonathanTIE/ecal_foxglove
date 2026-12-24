@@ -28,6 +28,16 @@ computer, use the address of the machine running the bridge). Stop the bridge wi
 
 In src/main.py
 
+## Table image and robot position
+
+```bash
+.venv/bin/python src/convert.py
+```
+
+With the bridge running, add an Image panel in Foxglove, select the `table_image` topic and
+enable the `table_annotations` annotations. The robot is a rectangle, with a dot toward its
+front, drawn from `odom_pos` (`x`, `y` in meters, `theta` in radians).
+
 ## Tests
 
 ```bash
