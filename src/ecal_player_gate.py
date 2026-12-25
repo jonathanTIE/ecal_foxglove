@@ -3,10 +3,12 @@
 The eCAL player publishes its state on ``__ecalplay_state__``
 (``eCAL.pb.play.State``). PlayerGatedSink wraps another MessageSink and uses it to:
 
-* **Pause**: while ``playing`` is False (player empty, stopped or paused) every
-  message is dropped, so Foxglove sees no new data. The first "not playing"
-  state is still forwarded so Foxglove can show the transition; the repeats are
-  dropped because their fresh timestamps could keep Foxglove's live clock moving.
+* **Pause**: while ``playing`` is False (player empty, stopped or paused) the
+  player's own messages are dropped, so Foxglove sees no new replayed data. The
+  player is the process that publishes the state; messages from other processes
+  are live and always pass. The first "not playing" state is still forwarded so
+  Foxglove can show the transition; the repeats are dropped because their fresh
+  timestamps could keep Foxglove's live clock moving.
 * **Zero-based time**: while a measurement is loaded, timestamps are rewritten
   so the first frame of the measurement is at 0 s. Messages that already carry
   measurement timestamps are shifted by ``first_timestamp_nsecs``; messages
@@ -25,7 +27,7 @@ from typing import Any
 
 from ecal.msg.proto import helper as pb_helper
 
-from ecal_discovery import MessageSink, TopicInfo
+from ecal_discovery import MessageSink, PublisherId, TopicInfo
 
 log = logging.getLogger("ecal_foxglove.player_gate")
 
@@ -47,6 +49,7 @@ class PlayerState:
     position_ns: int  # current_measurement_timestamp_nsecs
     speed: float
     received_at: float  # sink clock at reception
+    source: PublisherId  # the player process
 
 
 class PlayerGatedSink:
@@ -56,13 +59,11 @@ class PlayerGatedSink:
         self,
         inner: MessageSink,
         stale_after_s: float,
-        pause_when_not_playing: bool = True,
         zero_based_time: bool = True,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner = inner
         self._stale_after_s = stale_after_s
-        self._pause_when_not_playing = pause_when_not_playing
         self._zero_based_time = zero_based_time
         self._clock = clock
         self._state_cls: Any = None
@@ -77,23 +78,29 @@ class PlayerGatedSink:
     def remove_topic(self, info: TopicInfo) -> None:
         self._inner.remove_topic(info)
 
-    def publish(self, info: TopicInfo, payload: bytes, timestamp_us: int) -> None:
+    def publish(
+        self, info: TopicInfo, payload: bytes, timestamp_us: int, source: PublisherId
+    ) -> None:
         if info.name == PLAYER_STATE_TOPIC:
             was_paused = self.is_paused()
-            self._update_state(payload)
-            if self._pause_when_not_playing and was_paused and self.is_paused():
+            self._update_state(payload, source)
+            if was_paused and self.is_paused():
                 return  # repeat of "not playing": nothing new for Foxglove
-        elif self._pause_when_not_playing and self.is_paused():
+        elif self._is_from_paused_player(source):
             return
         state = self._fresh_state()
         if self._zero_based_time and state is not None and state.measurement_loaded:
             timestamp_us = self._to_measurement_time_us(state, timestamp_us)
-        self._inner.publish(info, payload, timestamp_us)
+        self._inner.publish(info, payload, timestamp_us, source)
 
     def is_paused(self) -> bool:
         """True if a recent player state says it is not playing."""
         state = self._fresh_state()
         return state is not None and not state.playing
+
+    def _is_from_paused_player(self, source: PublisherId) -> bool:
+        state = self._fresh_state()
+        return state is not None and not state.playing and state.source == source
 
     def _fresh_state(self) -> PlayerState | None:
         state = self._state
@@ -128,7 +135,7 @@ class PlayerGatedSink:
         rel_ns = min(max(rel_ns, 0), max(state.last_ns - state.first_ns, 0))
         return rel_ns // 1000
 
-    def _update_state(self, payload: bytes) -> None:
+    def _update_state(self, payload: bytes, source: PublisherId) -> None:
         if self._state_cls is None:
             return
         try:
@@ -143,6 +150,7 @@ class PlayerGatedSink:
                 position_ns=int(msg.current_measurement_timestamp_nsecs),
                 speed=float(msg.actual_speed) or 1.0,
                 received_at=self._clock(),
+                source=source,
             )
         except Exception as exc:  # noqa: BLE001 - a bad state message must not kill the callback
             log.warning("cannot decode player state: %s", exc)

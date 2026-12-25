@@ -9,7 +9,7 @@ Publishes, as Protobuf Foxglove messages that the bridge forwards unchanged:
 In Foxglove, open an Image panel on "table_image" and enable the annotations topic.
 
 Run from the project root (next to src/main.py):
-    .venv/bin/python src/convert.py
+    .venv/bin/python src/convert.py                     # position unit: POSITION_UNIT
 """
 
 import logging
@@ -34,7 +34,7 @@ from foxglove.messages import (
 )
 
 # --- Topics -----------------------------------------------------------------
-POSITION_TOPIC = "odom_pos"  # input: Protobuf message with float x, y, theta
+POSITION_TOPIC = "ekf_pos"  # input: Protobuf message with float x, y, theta
 IMAGE_TOPIC = "table_image"
 ANNOTATION_TOPIC = "table_annotations"
 
@@ -45,7 +45,8 @@ FRAME_ID = "table"
 PUBLISH_PERIOD_S = 1.0
 
 # --- Units and map ----------------------------------------------------------
-POSITION_UNIT_TO_MM = 1000.0  # x, y are in: meters = 1000, centimeters = 10, mm = 1
+POSITION_UNIT = "mm"  # unit of x, y: "m" or "mm".
+UNIT_TO_MM = {"m": 1000.0, "mm": 1.0}
 ANGLE_UNIT_TO_RAD = 1.0  # theta is in: radians = 1, degrees = math.pi / 180
 MAP_WIDTH_MM = 3000.0  # real table size covered by the whole picture
 MAP_HEIGHT_MM = 2000.0
@@ -91,18 +92,23 @@ def encode_image(png: bytes, timestamp_ns: int) -> bytes:
 
 
 def robot_to_pixel(
-    x: float, y: float, theta: float, forward_mm: float, left_mm: float
+    x_mm: float,
+    y_mm: float,
+    theta: float,
+    forward_mm: float = 0.0,
+    left_mm: float = 0.0,
 ) -> tuple[float, float]:
     """Pixel position of a point fixed on the robot.
 
-    x, y, theta: robot pose as received (units set by the constants above).
+    x_mm, y_mm: robot center in the position frame, already in millimeters.
+    theta: heading as received (see ANGLE_UNIT_TO_RAD).
     forward_mm, left_mm: the point's offset from the robot center.
     """
     heading = theta * ANGLE_UNIT_TO_RAD + THETA_OFFSET_RAD
     # Offset and rotate in the position frame first, so that flipping an axis
     # mirrors the heading along with the position.
-    px_mm = x * POSITION_UNIT_TO_MM + forward_mm * math.cos(heading) - left_mm * math.sin(heading)
-    py_mm = y * POSITION_UNIT_TO_MM + forward_mm * math.sin(heading) + left_mm * math.cos(heading)
+    px_mm = x_mm + forward_mm * math.cos(heading) - left_mm * math.sin(heading)
+    py_mm = y_mm + forward_mm * math.sin(heading) + left_mm * math.cos(heading)
     table_x_mm = ORIGIN_X_MM + X_AXIS_SIGN * px_mm
     table_y_mm = ORIGIN_Y_MM + Y_AXIS_SIGN * py_mm
     # Image pixels start at the top-left corner, with v going down.
@@ -111,16 +117,20 @@ def robot_to_pixel(
     return u, v
 
 
-def _pixel_point(*args: float) -> Point2:
-    u, v = robot_to_pixel(*args)
+def _pixel_point(
+    x_mm: float, y_mm: float, theta: float, forward_mm: float = 0.0, left_mm: float = 0.0
+) -> Point2:
+    u, v = robot_to_pixel(x_mm, y_mm, theta, forward_mm, left_mm)
     return Point2(x=u, y=v)
 
 
-def encode_annotations(x: float, y: float, theta: float, timestamp_ns: int) -> bytes:
+def encode_annotations(
+    x_mm: float, y_mm: float, theta: float, timestamp_ns: int
+) -> bytes:
     """Serialize the robot rectangle and heading dot as foxglove.ImageAnnotations."""
     half_length, half_width = ROBOT_LENGTH_MM / 2, ROBOT_WIDTH_MM / 2
     corners = [
-        _pixel_point(x, y, theta, forward, left)
+        _pixel_point(x_mm, y_mm, theta, forward, left)
         for forward, left in (
             (half_length, half_width),
             (-half_length, half_width),
@@ -139,7 +149,7 @@ def encode_annotations(x: float, y: float, theta: float, timestamp_ns: int) -> b
     )
     dot = CircleAnnotation(
         timestamp=stamp,
-        position=_pixel_point(x, y, theta, DOT_DISTANCE_MM, 0.0),
+        position=_pixel_point(x_mm, y_mm, theta, forward_mm=DOT_DISTANCE_MM),
         diameter=DOT_DIAMETER_PX,
         thickness=DOT_OUTLINE_THICKNESS_PX,
         fill_color=Color(**dict(zip("rgba", DOT_COLOR))),
@@ -163,8 +173,10 @@ def create_publisher(topic: str, message_cls: type) -> ecal_core.Publisher:
 class PositionDrawer:
     """Turns each position message into an annotation message."""
 
-    def __init__(self, publisher: Any) -> None:
+    def __init__(self, publisher: Any, to_mm: float) -> None:
+        """to_mm: factor that turns the received x and y into millimeters."""
         self._publisher = publisher
+        self._to_mm = to_mm
         self._classes: dict[str, Any] = {}  # decoder per Protobuf type name
 
     def on_position(self, _topic_id: Any, data_type: Any, data: Any) -> None:
@@ -183,7 +195,9 @@ class PositionDrawer:
             timestamp_us = data.send_timestamp
             if timestamp_us <= 0:
                 timestamp_us = time.time_ns() // 1000
-            payload = encode_annotations(x, y, theta, timestamp_us * 1000)
+            payload = encode_annotations(
+                x * self._to_mm, y * self._to_mm, theta, timestamp_us * 1000
+            )
             # Keep the position's send time so the bridge and player see the same moment.
             self._publisher.send(payload, timestamp_us)
         except Exception as exc:  # noqa: BLE001 - a bad message must not kill the callback
@@ -201,11 +215,18 @@ if __name__ == "__main__":
     ecal_core.initialize("ecal_foxglove_convert")
     try:
         image_publisher = create_publisher(IMAGE_TOPIC, CompressedImage)
-        drawer = PositionDrawer(create_publisher(ANNOTATION_TOPIC, ImageAnnotations))
+        drawer = PositionDrawer(
+            create_publisher(ANNOTATION_TOPIC, ImageAnnotations),
+            to_mm=UNIT_TO_MM[POSITION_UNIT],  # an unknown unit fails at startup
+        )
         subscriber = ecal_core.Subscriber(POSITION_TOPIC)
         subscriber.set_receive_callback(drawer.on_position)
         log.info(
-            "publishing '%s' and '%s' from '%s'", IMAGE_TOPIC, ANNOTATION_TOPIC, POSITION_TOPIC
+            "publishing '%s' and '%s' from '%s' (x, y in %s)",
+            IMAGE_TOPIC,
+            ANNOTATION_TOPIC,
+            POSITION_TOPIC,
+            POSITION_UNIT,
         )
         while not stop.is_set() and ecal_core.ok():
             image_publisher.send(encode_image(png, time.time_ns()))

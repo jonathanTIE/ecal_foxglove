@@ -23,7 +23,8 @@ import time
 
 import foxglove
 
-from ecal_discovery import TopicInfo
+from client_publisher import ENCODINGS, ClientPublisher
+from ecal_discovery import PublisherId, TopicInfo
 
 log = logging.getLogger("ecal_foxglove.publisher")
 
@@ -42,13 +43,23 @@ class FoxglovePublisher:
     """Foxglove WebSocket server plus one channel per eCAL topic."""
 
     def __init__(
-        self, host: str, port: int, message_backlog_size: int = 1024, name: str = "ecal_foxglove"
+        self,
+        host: str,
+        port: int,
+        message_backlog_size: int = 1024,
+        name: str = "ecal_foxglove",
+        client_publisher: ClientPublisher | None = None,
     ) -> None:
+        capabilities = [foxglove.Capability.Time]
+        if client_publisher is not None:
+            capabilities.append(foxglove.Capability.ClientPublish)
         self._server = foxglove.start_server(
             name=name,
             host=host,
             port=port,
-            capabilities=[foxglove.Capability.Time],
+            capabilities=capabilities,
+            server_listener=client_publisher,
+            supported_encodings=ENCODINGS if client_publisher is not None else None,
             message_backlog_size=message_backlog_size,
         )
         self._channels: dict[str, foxglove.Channel] = {}
@@ -73,7 +84,13 @@ class FoxglovePublisher:
         self._channels[info.name] = channel
         log.info("advertised channel %s (%s)", info.name, info.type_name)
 
-    def publish(self, info: TopicInfo, payload: bytes, timestamp_us: int) -> None:
+    def publish(
+        self,
+        info: TopicInfo,
+        payload: bytes,
+        timestamp_us: int,
+        source: PublisherId | None = None,
+    ) -> None:
         """Forward one eCAL message. Called from eCAL threads, so it must stay cheap.
 
         timestamp_us is the eCAL send time in microseconds; Foxglove wants nanoseconds.

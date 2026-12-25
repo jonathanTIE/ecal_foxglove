@@ -10,10 +10,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import ecal_discovery  # noqa: E402
-from ecal_discovery import TopicInfo, TopicSubscriber, classify  # noqa: E402
+from ecal_discovery import PublisherId, TopicInfo, TopicSubscriber, classify  # noqa: E402
 
 LIDAR = TopicInfo("lidar", "x.Y", "proto", b"")
 NOTES = TopicInfo("notes", "std::string", "string", b"")
+SENDER = SimpleNamespace(topic_id=SimpleNamespace(host_name="host", process_id=7))
 
 
 class FakeSink:
@@ -22,16 +23,20 @@ class FakeSink:
         self.added: list[str] = []
         self.removed: list[str] = []
         self.published: list[tuple[str, bytes, int]] = []
+        self.sources: list[PublisherId] = []
 
     def add_topic(self, info: TopicInfo) -> None:
         if info.name == self.failing:
             raise RuntimeError("boom")
         self.added.append(info.name)
 
-    def publish(self, info: TopicInfo, payload: bytes, timestamp_us: int) -> None:
+    def publish(
+        self, info: TopicInfo, payload: bytes, timestamp_us: int, source: PublisherId
+    ) -> None:
         if info.name == self.failing:
             raise RuntimeError("boom")
         self.published.append((info.name, payload, timestamp_us))
+        self.sources.append(source)
 
     def remove_topic(self, info: TopicInfo) -> None:
         self.removed.append(info.name)
@@ -61,21 +66,22 @@ class ReceiveCallbackTest(unittest.TestCase):
 
     def test_forwards_payload_and_send_timestamp(self) -> None:
         sink = FakeSink()
-        TopicSubscriber(LIDAR, sink)._on_receive(None, None, message(b"abc", 42))
+        TopicSubscriber(LIDAR, sink)._on_receive(SENDER, None, message(b"abc", 42))
         self.assertEqual(sink.published, [("lidar", b"abc", 42)])
+        self.assertEqual(sink.sources, [PublisherId("host", 7)])
 
     def test_missing_timestamp_falls_back_to_receive_time(self) -> None:
         sink = FakeSink()
         subscriber = TopicSubscriber(LIDAR, sink)
         with mock.patch.object(ecal_discovery.time, "time_ns", return_value=5_000_000):
             for sent in (0, -1):
-                subscriber._on_receive(None, None, message(b"abc", sent))
+                subscriber._on_receive(SENDER, None, message(b"abc", sent))
         self.assertEqual([t for _, _, t in sink.published], [5_000, 5_000])
 
     def test_failing_sink_is_logged_not_raised(self) -> None:
         subscriber = TopicSubscriber(LIDAR, FakeSink(failing="lidar"))
         with self.assertLogs("ecal_foxglove.discovery", "WARNING"):
-            subscriber._on_receive(None, None, message(b"abc", 42))
+            subscriber._on_receive(SENDER, None, message(b"abc", 42))
 
 
 class DiscoveryLoopTest(unittest.TestCase):

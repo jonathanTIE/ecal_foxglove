@@ -1,11 +1,18 @@
 # ecal_foxglove
 
 A [eCAL](https://eclipse-ecal.github.io/ecal/) to Foxglove Websocket bridge that shows live data in Foxglove/Lichtblick. It discovers eCAL topics automatically, subscribes to
-them and republishes them. Record/Replay is handled by eCAL.
+them and republishes them. Foxglove can also publish to eCAL. Record/Replay is handled by eCAL.
 
 ## Setup
 
-You need Python 3.10 or newer. From the project root:
+You need Python 3.10 or newer, and `protoc` to publish from Foxglove
+(`sudo apt install protobuf-compiler`). The `proto` folder is a Git submodule: after cloning, run
+
+```bash
+git submodule update --init
+```
+
+Then, from the project root:
 
 ```bash
 python3 -m venv .venv
@@ -28,6 +35,11 @@ computer, use the address of the machine running the bridge). Stop the bridge wi
 
 In src/main.py
 
+## Publishing from Foxglove to eCAL
+
+The bridge also discovers its own publisher, so the topic shows up in Foxglove.
+If not, type may be needed because Foxglove doesn't know it, modify CLIENT_TOPIC_TYPES in main.py.
+
 ## Table image and robot position
 
 ```bash
@@ -36,7 +48,8 @@ In src/main.py
 
 With the bridge running, add an Image panel in Foxglove, select the `table_image` topic and
 enable the `table_annotations` annotations. The robot is a rectangle, with a dot toward its
-front, drawn from `odom_pos` (`x`, `y` in meters, `theta` in radians).
+front, drawn from `ekf_pos` (`x`, `y` in millimeters, `theta` in radians). For a topic with
+`x`, `y` in meters, set `POSITION_UNIT = "m"`.
 
 ## Tests
 
@@ -45,7 +58,7 @@ front, drawn from `odom_pos` (`x`, `y` in meters, `theta` in radians).
 ```
 
 The tests use fake eCAL subscribers and a fake Foxglove server, so no publisher, player or
-Foxglove is needed. A warning about a player state that cannot be decoded is expected.
+Foxglove is needed. The publishing tests need `protoc`. A warning about a player state that cannot be decoded is expected.
 
 
 - **Protobuf topics** are forwarded as they are, with the schema published by eCAL.
@@ -63,8 +76,10 @@ Foxglove is needed. A warning about a player state that cannot be decoded is exp
 - Invalid UTF-8 in string topics is replaced by `�`.
 
 **eCAL player**
-- Messages received while the player is stopped or paused are dropped, including those from
-  live publishers. Set `PAUSE_WITH_ECAL_PLAYER = False` to keep them.
+- While the player is stopped or paused, its messages are dropped. Messages from other
+  processes (live publishers) still pass.
+- While paused with `ZERO_BASED_PLAYER_TIME` on, live messages are all stamped with the
+  paused position, so their new values pile up at one point of a plot.
 - Messages stamped with wall-clock time are placed using the player's position, which is an
   estimate.
 

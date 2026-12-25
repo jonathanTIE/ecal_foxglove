@@ -38,13 +38,23 @@ class TopicInfo:
     descriptor: bytes
 
 
+@dataclass(frozen=True)
+class PublisherId:
+    """The process that sent a message."""
+
+    host_name: str
+    process_id: int
+
+
 class MessageSink(Protocol):
     """Receives discovered topics and their raw messages (e.g. a Foxglove publisher)."""
 
     def add_topic(self, info: TopicInfo) -> None:
         """Called once per new topic, before its first message."""
 
-    def publish(self, info: TopicInfo, payload: bytes, timestamp_us: int) -> None:
+    def publish(
+        self, info: TopicInfo, payload: bytes, timestamp_us: int, source: PublisherId
+    ) -> None:
         """Called from an eCAL thread for every message; must be fast and not raise."""
 
     def remove_topic(self, info: TopicInfo) -> None:
@@ -61,7 +71,7 @@ class TopicSubscriber:
         self._sub = ecal_core.Subscriber(info.name)
         self._sub.set_receive_callback(self._on_receive)
 
-    def _on_receive(self, _topic_id: Any, _dtype: Any, data: Any) -> None:
+    def _on_receive(self, publisher_id: Any, _dtype: Any, data: Any) -> None:
         # Runs on an eCAL thread: keep it short and never raise.
         if self._sink is None:
             return
@@ -70,7 +80,9 @@ class TopicSubscriber:
         if timestamp_us <= 0:
             timestamp_us = time.time_ns() // 1000
         try:
-            self._sink.publish(self.info, data.buffer, timestamp_us)
+            entity = publisher_id.topic_id
+            source = PublisherId(entity.host_name, entity.process_id)
+            self._sink.publish(self.info, data.buffer, timestamp_us, source)
         except Exception as exc:  # noqa: BLE001 - a failing sink must not kill the callback
             log.warning("[%s] sink failed: %s", self.info.name, exc)
 
