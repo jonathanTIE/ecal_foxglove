@@ -31,9 +31,14 @@ python3 -m venv .venv
 In Foxglove, open a "Foxglove WebSocket" connection to `ws://localhost:8765` (from another
 computer, use the address of the machine running the bridge). Stop the bridge with `Ctrl+C`.
 
+For the display module :
+```bash
+.venv/bin/python src/convert.py
+```
+
 ### Settings
 
-In src/main.py
+In src/main.py and src/convert.py
 
 ## Publishing from Foxglove to eCAL
 
@@ -42,14 +47,14 @@ If not, type may be needed because Foxglove doesn't know it, modify CLIENT_TOPIC
 
 ## Table image and robot position
 
-```bash
-.venv/bin/python src/convert.py
-```
+Annotations:
 
-With the bridge running, add an Image panel in Foxglove, select the `table_image` topic and
-enable the `table_annotations` annotations. The robot is a rectangle, with a dot toward its
-front, drawn from `ekf_pos` (`x`, `y` in millimeters, `theta` in radians). For a topic with
-`x`, `y` in meters, set `POSITION_UNIT = "m"`.
+- `robot_pos_annotation`: the robot, a rectangle with a dot toward its front, drawn from
+  `ekf_pos` (`x`, `y` in millimeters, `theta` in radians).
+- `amalgames_annotation`: one circle per entry of `amalgames` (`x`, `y`, `size` in
+  millimeters, `size` being the diameter). Very small or 0 sizes get a minimum diameter.
+  `x`, `y` are taken as relative to the robot (`AMALGAMES_FRAME = "lidar"`), so nothing is
+  drawn until a position is received; use `"table"` if they are table coordinates.
 
 ## Tests
 

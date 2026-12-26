@@ -29,7 +29,8 @@ SETTINGS = {
     "THETA_OFFSET_RAD": 0.0,
     "ROBOT_LENGTH_MM": 200.0,  # differs from the width to catch a swap
     "ROBOT_WIDTH_MM": 100.0,
-    "DOT_DISTANCE_MM": 60.0,
+    "ROBOT_DOT_DISTANCE_MM": 60.0,
+    "AMALGAMES_MIN_DIAMETER_PX": 8.0,
 }
 
 
@@ -75,17 +76,17 @@ class RobotDrawingTest(unittest.TestCase):
         for to_mm, received in ((1000.0, (1.5, 0.5)), (1.0, (1500.0, 500.0))):
             with self.subTest(to_mm=to_mm):
                 publisher = mock.Mock()
-                drawer = convert.PositionDrawer(publisher, to_mm)
+                drawer = convert.RobotDrawer(publisher, to_mm)
                 decoder = mock.Mock()
                 decoder.FromString.return_value = SimpleNamespace(
                     x=received[0], y=received[1], theta=0.0
                 )
-                drawer._classes[data_type.name] = decoder
+                drawer._decoder._classes[data_type.name] = decoder
 
                 drawer.on_position(None, data_type, data)
 
                 publisher.send.assert_called_once_with(
-                    convert.encode_annotations(1500, 500, 0.0, 7000), 7
+                    convert.encode_robot_annotation(1500, 500, 0.0, 7000), 7
                 )
 
     def test_heading_turns_counterclockwise(self) -> None:
@@ -97,7 +98,7 @@ class RobotDrawingTest(unittest.TestCase):
             self.assert_point(convert.robot_to_pixel(500, 1000, 0, 100), (1200, 500))
 
     def test_annotations_have_rectangle_and_dot(self) -> None:
-        msg = decode(ImageAnnotations, convert.encode_annotations(1500, 1000, 0.0, 2_000_000_001))
+        msg = decode(ImageAnnotations, convert.encode_robot_annotation(1500, 1000, 0.0, 2_000_000_001))
 
         (body,), (dot,) = msg.points, msg.circles
         self.assertEqual(
@@ -106,6 +107,40 @@ class RobotDrawingTest(unittest.TestCase):
         )
         self.assertEqual((dot.position.x, dot.position.y), (780, 500))
         self.assertEqual((body.timestamp.seconds, body.timestamp.nanos), (2, 1))
+
+
+    def _amalgames_circles(self, get_pose, **fields) -> list:
+        publisher = mock.Mock()
+        drawer = convert.AmalgamesDrawer(publisher, 1.0, get_pose)
+        decoder = mock.Mock()
+        decoder.FromString.return_value = SimpleNamespace(**fields)
+        drawer._decoder._classes["Amalgames"] = decoder
+        data = SimpleNamespace(buffer=b"", send_timestamp=7)
+
+        drawer.on_amalgames(None, SimpleNamespace(name="Amalgames"), data)
+
+        if not publisher.send.called:
+            return []
+        return list(decode(ImageAnnotations, publisher.send.call_args.args[0]).circles)
+
+    def test_amalgames_in_table_frame_use_size_as_diameter(self) -> None:
+        circles = self._amalgames_circles(None, x=[1500, 500], y=[500, 1000], size=[200, 0])
+
+        self.assertEqual(
+            [(c.position.x, c.position.y, c.diameter) for c in circles],
+            [(750, 750, 100), (250, 500, 8)],  # size 0 gets the minimum diameter
+        )
+
+    def test_amalgames_in_lidar_frame_follow_the_robot(self) -> None:
+        pose = (1500.0, 1000.0, math.pi / 2)  # table center, facing up
+
+        (circle,) = self._amalgames_circles(lambda: pose, x=[200], y=[0], size=[100])
+
+        self.assertAlmostEqual(circle.position.x, 750)
+        self.assertAlmostEqual(circle.position.y, 400)
+
+    def test_amalgames_in_lidar_frame_wait_for_a_position(self) -> None:
+        self.assertEqual(self._amalgames_circles(lambda: None, x=[1], y=[1], size=[1]), [])
 
 
 if __name__ == "__main__":
